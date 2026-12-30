@@ -36,9 +36,10 @@ yarn-error.log*
 # vercel
 .vercel
 
-# video source — frames are pre-extracted to /public/frames
+# video source — raw footage stays local; the web-optimized + faststart derivative ships
 /bg.mp4
 *.mp4
+!public/video/bg-live.mp4
 
 # typescript
 *.tsbuildinfo

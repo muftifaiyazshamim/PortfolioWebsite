@@ -18,8 +18,8 @@ import {
 } from "lucide-react";
 
 /**
- * Single source of truth for the brand and all marketing copy.
- * Rename the product, swap contact details or edit copy here and the whole site follows.
+ * Single source of truth for the brand, all marketing copy, contact details
+ * and the pilot modal fields. Rename the product or edit copy here and the whole site follows.
  */
 export const site = {
   name: "EduCore",
@@ -54,6 +54,10 @@ export function whatsappUrl(
   return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
 }
 
+/* -------------------------------------------------------------------------- */
+/*  Scroll story beats                                                        */
+/* -------------------------------------------------------------------------- */
+
 export type StoryBeatItem = {
   icon: LucideIcon;
   title: string;
@@ -66,7 +70,7 @@ export type StoryBeat = {
   start: number;
   end: number;
   align: "left" | "right" | "center" | "split";
-  /** plain = bare text (glass on mobile), glass = frosted card, overlay = full dark wash behind centered text. */
+  /** plain = bare text (glass on compact viewports), glass = frosted card, overlay = dark wash behind centered text. */
   tone: "plain" | "glass" | "overlay";
   /** Renders the headline at display size. */
   display?: boolean;
@@ -156,6 +160,10 @@ export const storyBeats: StoryBeat[] = [
   },
 ];
 
+/* -------------------------------------------------------------------------- */
+/*  Pricing / engagement cards                                                */
+/* -------------------------------------------------------------------------- */
+
 export type EngagementPlan = {
   icon: LucideIcon;
   label: string;
@@ -164,6 +172,13 @@ export type EngagementPlan = {
   features: string[];
   highlight: boolean;
   cta: string;
+};
+
+export const engagementCopy = {
+  eyebrow: "Engagements",
+  title: "Three ways to work with us",
+  description:
+    "Start with a website, run your school on the platform, or hand the whole stack to our team. Every engagement begins with a pilot.",
 };
 
 export const engagementPlans: EngagementPlan[] = [
@@ -211,3 +226,48 @@ export const engagementPlans: EngagementPlan[] = [
     cta: "Design a Retainer",
   },
 ];
+
+/* -------------------------------------------------------------------------- */
+/*  Pilot modal                                                               */
+/* -------------------------------------------------------------------------- */
+
+export const pilotCopy = {
+  eyebrow: "Book a pilot",
+  title: "Start your 14-day school pilot",
+  description: "Tell us about your school and we will call you back within one business day.",
+  submitLabel: "Book a Pilot",
+  footnote: "No commitment. We only use your details to schedule the pilot.",
+  closeLabel: "Close dialog",
+};
+
+export const pilotFields = {
+  school: {
+    label: "School Name",
+    placeholder: "e.g. Hillcrest Secondary School",
+    autoComplete: "organization",
+  },
+  admin: {
+    label: "Principal / Admin Name",
+    placeholder: "Full name",
+    autoComplete: "name",
+  },
+  phone: {
+    label: "Phone / WhatsApp",
+    placeholder: "+1 555 000 0000",
+    autoComplete: "tel",
+  },
+  students: {
+    label: "Student Count",
+    placeholder: "Select a range",
+    options: ["Under 100", "100 – 300", "300 – 600", "600 – 1,000", "Over 1,000"],
+  },
+} as const;
+
+export const pilotSuccess = {
+  title: "Pilot request received",
+  doneLabel: "Done",
+  message: (admin: string, school: string) =>
+    `${admin ? `Thanks, ${admin}. ` : "Thanks. "}We will contact ${
+      school || "your school"
+    } within one business day to schedule your 14-day pilot.`,
+};

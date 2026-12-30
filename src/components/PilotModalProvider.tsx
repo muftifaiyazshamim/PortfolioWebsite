@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { AnimatePresence, MotionConfig } from "framer-motion";
 import PilotModal from "./PilotModal";
 
 type PilotModalContextValue = { openPilot: () => void };
@@ -9,7 +10,7 @@ const PilotModalContext = createContext<PilotModalContextValue | null>(null);
 
 /**
  * Client boundary that owns the "Book a Pilot" modal state.
- * Server Components passed as children can render <PilotButton /> anywhere in the tree.
+ * Also sets the global reduced-motion policy ("user") for every Framer Motion animation below it.
  */
 export function PilotModalProvider({ children }: { children: ReactNode }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -20,8 +21,12 @@ export function PilotModalProvider({ children }: { children: ReactNode }) {
 
   return (
     <PilotModalContext.Provider value={value}>
-      {children}
-      <PilotModal isOpen={isOpen} onClose={closePilot} />
+      <MotionConfig reducedMotion="user">
+        {children}
+        <AnimatePresence>
+          {isOpen && <PilotModal key="pilot-modal" onClose={closePilot} />}
+        </AnimatePresence>
+      </MotionConfig>
     </PilotModalContext.Provider>
   );
 }

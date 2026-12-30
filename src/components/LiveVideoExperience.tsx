@@ -1,38 +1,37 @@
 "use client";
 
-import { useEffect, useRef } from "react";
-import gsap from "gsap";
-import { ScrollTrigger } from "gsap/ScrollTrigger";
+import { useEffect, useRef, useSyncExternalStore } from "react";
+import Image from "next/image";
+import {
+  MotionConfig,
+  motion,
+  useMotionTemplate,
+  useMotionValue,
+  useScroll,
+  useSpring,
+  useTransform,
+  type MotionValue,
+} from "framer-motion";
 import Lenis from "lenis";
 import { ArrowDown, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { smoothScroll } from "@/lib/lenisInstance";
+import { springSnappy } from "@/lib/motion";
 import { storyBeats, type StoryBeat, type StoryBeatItem } from "@/lib/siteConfig";
 import PilotButton from "./PilotButton";
 
-type Props = {
-  /** Number of `.webp` frames in /public/frames, counted by the Server Component. */
-  frameCount: number;
-};
+const VIDEO_SRC = "/video/bg-live.mp4";
+const POSTER_SRC = "/video/bg-poster.webp";
 
-const FRAME_URL = (index: number) => `/frames/frame_${String(index + 1).padStart(4, "0")}.webp`;
-
-/** Progressive loading: frame 1 instantly, the first 35 right away, the rest in background batches of 15. */
-const INITIAL_BATCH_SIZE = 35;
-const BACKGROUND_BATCH_SIZE = 15;
-
-const MAX_DEVICE_PIXEL_RATIO = 2;
-/** Cursor parallax range in pixels (±). */
-const PARALLAX_RANGE_PX = 10;
-/** ScrollTrigger smoothing applied to the frame timeline and the story beats. */
-const SCRUB = 0.6;
-/** Duration (as a share of the journey) of each beat fade. */
-const FADE = 0.04;
-/** After this many ms without pointer movement the idle drift takes over. */
-const IDLE_DELAY_MS = 2500;
-const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+/** Share of each beat's scroll window used to fade/translate in and out. */
+const BEAT_FADE = 0.04;
 /** Share of the 650vh journey that is actually scrolled: (650vh − 100vh) / 650vh. */
 const SCROLLABLE_SHARE = 550 / 650;
+const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+/** One frame at 60fps is ≈ 0.0167s — ignore sub-frame seeks so the video is never hammered. */
+const SEEK_EPSILON = 0.016;
+/** Cursor-tracking parallax range in pixels (±). */
+const PARALLAX_PX = 10;
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
@@ -41,44 +40,176 @@ function anchorTop(beat: StoryBeat): string {
   return ((beat.start + 0.04) * SCROLLABLE_SHARE * 100).toFixed(2);
 }
 
-function BeatIcon({ icon: Icon, size = "md" }: { icon: LucideIcon; size?: "sm" | "md" }) {
-  return (
-    <span
-      className={cn(
-        "flex shrink-0 items-center justify-center rounded-lg border border-white/15 bg-white/[0.08] text-white",
-        size === "md" ? "size-9" : "size-8",
-      )}
-    >
-      <Icon className={size === "md" ? "size-4" : "size-3.5"} aria-hidden="true" />
-    </span>
+function subscribeReducedMotion(onChange: () => void) {
+  const media = window.matchMedia(REDUCED_MOTION_QUERY);
+  media.addEventListener("change", onChange);
+  return () => media.removeEventListener("change", onChange);
+}
+
+/** Hydration-safe `prefers-reduced-motion`: server snapshot is false, the live snapshot reads matchMedia. */
+function usePrefersReducedMotion(): boolean {
+  return useSyncExternalStore(
+    subscribeReducedMotion,
+    () => window.matchMedia(REDUCED_MOTION_QUERY).matches,
+    () => false,
   );
 }
 
-/** Frosted feature card used by the glass beats. */
-function BeatCard({
-  item,
-  compactOnMobile = false,
-  className,
-}: {
-  item: StoryBeatItem;
-  compactOnMobile?: boolean;
-  className?: string;
-}) {
+/* -------------------------------------------------------------------------- */
+/*  Scroll-driven beat curves (pure values consumed by useTransform)          */
+/* -------------------------------------------------------------------------- */
+
+type BeatCurve = { input: number[]; opacity: number[]; y: number[]; scale: number[] };
+
+function beatCurve(beat: StoryBeat): BeatCurve {
+  if (beat.start <= 0) {
+    return {
+      input: [0, beat.end - BEAT_FADE, beat.end],
+      opacity: [1, 1, 0],
+      y: [0, 0, -56],
+      scale: [1, 1, 0.97],
+    };
+  }
+  if (beat.end >= 1) {
+    return {
+      input: [beat.start, beat.start + BEAT_FADE, 1],
+      opacity: [0, 1, 1],
+      y: [56, 0, 0],
+      scale: [0.96, 1, 1],
+    };
+  }
+  return {
+    input: [beat.start, beat.start + BEAT_FADE, beat.end - BEAT_FADE, beat.end],
+    opacity: [0, 1, 1, 0],
+    y: [56, 0, 0, -56],
+    scale: [0.96, 1, 1, 0.97],
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Shared monochrome surface styles                                          */
+/* -------------------------------------------------------------------------- */
+
+const SIDE_COLUMN = "w-full max-w-[22rem] lg:w-[27vw] lg:max-w-[26rem]";
+const PLAIN_SURFACE =
+  "rounded-3xl border border-white/10 bg-black/60 p-6 backdrop-blur-xl lg:rounded-none lg:border-0 lg:bg-transparent lg:p-0 lg:backdrop-blur-none";
+const GLASS_SURFACE =
+  "rounded-3xl border border-white/10 bg-white/[0.055] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08),0_32px_90px_-30px_rgba(0,0,0,0.9)] backdrop-blur-2xl";
+/** Split beat: a 2×2 grid below lg; two side columns with a clear centre at lg+. */
+const SPLIT_PLACEMENT = [
+  "lg:col-start-1 lg:row-start-2",
+  "lg:col-start-1 lg:row-start-3",
+  "lg:col-start-3 lg:row-start-2",
+  "lg:col-start-3 lg:row-start-3",
+] as const;
+
+/* -------------------------------------------------------------------------- */
+/*  Presentational pieces                                                     */
+/* -------------------------------------------------------------------------- */
+
+function Eyebrow({ children, centered = false }: { children: string; centered?: boolean }) {
   return (
-    <li
+    <p
       className={cn(
-        "flex items-start gap-3 rounded-xl border border-white/10 bg-white/[0.06] p-4 backdrop-blur-md",
-        compactOnMobile && "p-3 sm:p-4",
+        "flex items-center gap-3 font-mono text-[11px] font-medium uppercase tracking-[0.24em] text-white/45",
+        centered && "justify-center",
+      )}
+    >
+      {!centered && <span aria-hidden="true" className="h-px w-6 bg-white/30" />}
+      {children}
+    </p>
+  );
+}
+
+function BeatHeading({ beat, centered = false }: { beat: StoryBeat; centered?: boolean }) {
+  const size = beat.display
+    ? centered
+      ? "text-4xl leading-[1.04] sm:text-6xl lg:text-7xl xl:text-[5.1rem]"
+      : "text-[2.3rem] leading-[1.05] sm:text-[2.5rem] lg:text-[2.4rem] xl:text-[3.05rem] 2xl:text-[3.7rem]"
+    : "text-[1.85rem] leading-[1.1] sm:text-[2.2rem] lg:text-[2rem] xl:text-[2.35rem]";
+
+  return (
+    <>
+      <Eyebrow centered={centered}>{beat.eyebrow}</Eyebrow>
+      <h2
+        id={`beat-${beat.id}`}
+        className={cn(
+          "mt-4 text-balance font-semibold tracking-[-0.035em] text-white",
+          size,
+        )}
+      >
+        {beat.title}
+      </h2>
+    </>
+  );
+}
+
+/** Compact row used inside the "problem" glass card. */
+function BeatRow({ item, alwaysDescribe = false }: { item: StoryBeatItem; alwaysDescribe?: boolean }) {
+  const Icon: LucideIcon = item.icon;
+  return (
+    <motion.li whileHover={{ x: 3 }} transition={springSnappy} className="group flex items-start gap-3.5">
+      <span className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.06] text-white shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08)] transition-colors duration-300 group-hover:bg-white group-hover:text-black">
+        <Icon className="size-4" aria-hidden="true" />
+      </span>
+      <div className="min-w-0">
+        <h3 className="text-[15px] font-medium leading-snug tracking-[-0.01em] text-white">
+          {item.title}
+        </h3>
+        <p
+          className={cn(
+            "mt-1 text-[13.5px] leading-relaxed text-white/55",
+            !alwaysDescribe && "hidden tall:block",
+          )}
+        >
+          {item.description}
+        </p>
+      </div>
+    </motion.li>
+  );
+}
+
+/** Frosted feature card used by the split "Core SaaS" beat. */
+function BeatCard({ item, className }: { item: StoryBeatItem; className?: string }) {
+  const Icon: LucideIcon = item.icon;
+  return (
+    <motion.li
+      whileHover={{ y: -3 }}
+      transition={springSnappy}
+      className={cn(
+        "group relative flex items-start gap-3 rounded-2xl border border-white/10 bg-white/[0.055] p-4 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.07),0_20px_50px_-24px_rgba(0,0,0,0.8)] backdrop-blur-2xl transition-colors duration-300 hover:border-white/20 hover:bg-white/[0.08]",
         className,
       )}
     >
-      <BeatIcon icon={item.icon} />
+      <span className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.06] text-white shadow-[inset_0_1px_0_0_rgba(255,255,255,0.1)] transition-colors duration-300 group-hover:bg-white group-hover:text-black">
+        <Icon className="size-[18px]" aria-hidden="true" />
+      </span>
       <div className="min-w-0">
-        <h4 className="text-sm font-semibold leading-snug text-white">{item.title}</h4>
+        <h3 className="text-[15px] font-medium leading-snug tracking-[-0.01em] text-white">
+          {item.title}
+        </h3>
+        <p className="mt-1.5 hidden text-[13.5px] leading-relaxed text-white/55 tall:block">
+          {item.description}
+        </p>
+      </div>
+    </motion.li>
+  );
+}
+
+/** Minimal item used by the plain "Custom Software Layer" beat. */
+function BeatItem({ item, alwaysDescribe = false }: { item: StoryBeatItem; alwaysDescribe?: boolean }) {
+  const Icon: LucideIcon = item.icon;
+  return (
+    <li className="flex items-start gap-3">
+      <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.05] text-white/90">
+        <Icon className="size-3.5" aria-hidden="true" />
+      </span>
+      <div className="min-w-0">
+        <h3 className="text-sm font-medium leading-snug text-white">{item.title}</h3>
         <p
           className={cn(
-            "mt-1 text-sm leading-relaxed text-white/60",
-            compactOnMobile && "hidden lg:block",
+            "mt-1 text-[13px] leading-relaxed text-white/55",
+            !alwaysDescribe && "hidden tall:block",
           )}
         >
           {item.description}
@@ -88,436 +219,461 @@ function BeatCard({
   );
 }
 
-/** Compact item used by the plain (text) beats. */
-function BeatItem({ item }: { item: StoryBeatItem }) {
-  return (
-    <li className="flex items-start gap-3">
-      <BeatIcon icon={item.icon} size="sm" />
-      <div className="min-w-0">
-        <h4 className="text-sm font-semibold leading-snug text-white">{item.title}</h4>
-        <p className="mt-1 text-sm leading-relaxed text-white/60">{item.description}</p>
-      </div>
-    </li>
+/* -------------------------------------------------------------------------- */
+/*  Scroll-synced beat layer (Framer Motion useTransform on the smooth spring) */
+/* -------------------------------------------------------------------------- */
+
+function BeatLayer({
+  beat,
+  index,
+  progress,
+}: {
+  beat: StoryBeat;
+  index: number;
+  progress: MotionValue<number>;
+}) {
+  const curve = beatCurve(beat);
+  const opacity = useTransform(progress, curve.input, curve.opacity);
+  const y = useTransform(progress, curve.input, curve.y);
+  const scale = useTransform(progress, curve.input, curve.scale);
+  const visibility = useTransform(opacity, (value): "visible" | "hidden" =>
+    value > 0.02 ? "visible" : "hidden",
   );
-}
 
-function BeatHeading({ beat }: { beat: StoryBeat }) {
-  return (
-    <>
-      <p className="text-xs font-medium uppercase tracking-[0.22em] text-white/50">{beat.eyebrow}</p>
-      <h2
-        id={`beat-${beat.id}`}
-        className={cn(
-          "mt-3 font-semibold tracking-tight text-white",
-          beat.display
-            ? "beat-display text-4xl leading-[1.05] sm:text-5xl lg:text-6xl"
-            : "text-3xl leading-[1.1] sm:text-4xl lg:text-[2.6rem]",
-        )}
-      >
-        {beat.title}
-      </h2>
-    </>
-  );
-}
-
-/** Placement helpers for the split beat: a 2×2 grid below lg, two side columns with a clear centre at lg+. */
-const SPLIT_PLACEMENT = [
-  "lg:col-start-1 lg:row-start-2",
-  "lg:col-start-1 lg:row-start-3",
-  "lg:col-start-3 lg:row-start-2",
-  "lg:col-start-3 lg:row-start-3",
-];
-
-function renderBeat(beat: StoryBeat, index: number) {
   const isHero = index === 0;
   const isSplit = beat.align === "split";
+  const isClosing = beat.align === "center";
 
-  const articleClass = cn(
-    "beat-article pointer-events-none absolute inset-0 flex items-center px-5 py-20 lg:px-[5vw]",
-    beat.align === "left" && "justify-start",
-    beat.align === "right" && "justify-end",
-    beat.align === "center" && "justify-center text-center",
-    beat.tone === "overlay" && "bg-black/70 backdrop-blur-[2px]",
-    // Hidden until GSAP reveals them; always visible when motion is reduced.
-    !isHero && "invisible opacity-0",
-    "motion-reduce:static motion-reduce:pointer-events-auto motion-reduce:visible motion-reduce:opacity-100 motion-reduce:py-10",
-  );
-
-  const contentClass = cn(
-    "pointer-events-auto",
-    !isSplit && beat.align !== "center" && "w-full max-w-[22rem] lg:w-[27vw] lg:max-w-[26rem]",
-    beat.align === "center" && "mx-auto w-full max-w-2xl",
-    beat.tone === "plain" &&
-      "rounded-2xl border border-white/10 bg-black/60 p-5 backdrop-blur-md lg:border-0 lg:bg-transparent lg:p-0 lg:backdrop-blur-none",
-    beat.tone === "glass" && "rounded-2xl border border-white/10 bg-white/[0.06] p-6 backdrop-blur-md lg:p-7",
-  );
-
-  const heading = <BeatHeading beat={beat} />;
-  const body = beat.body && (
-    <p className="mt-4 text-base leading-relaxed text-white/65">{beat.body}</p>
-  );
-  const cta = beat.cta && <PilotButton label={beat.cta} size="lg" className="mt-8" />;
+  const body = beat.body ? (
+    <p
+      className={cn(
+        "mt-5 text-[15px] leading-relaxed text-white/60",
+        isClosing && "mx-auto max-w-xl",
+      )}
+    >
+      {beat.body}
+    </p>
+  ) : null;
 
   return (
-    <article key={beat.id} data-beat={index} aria-labelledby={`beat-${beat.id}`} className={articleClass}>
+    <motion.article
+      data-beat={beat.id}
+      aria-labelledby={`beat-${beat.id}`}
+      style={{ opacity, y, scale, visibility }}
+      className={cn(
+        "beat-article pointer-events-none absolute inset-0 flex items-center px-5 lg:px-[5.5vw]",
+        beat.align === "left" && "justify-start",
+        beat.align === "right" && "justify-end",
+        beat.align === "center" && "justify-center bg-black/70 text-center backdrop-blur-[3px]",
+      )}
+    >
       {isSplit ? (
-        <div
-          data-beat-content
-          className="pointer-events-auto grid w-full grid-cols-2 gap-3 lg:grid-cols-[minmax(0,24vw)_1fr_minmax(0,24vw)] lg:items-start lg:gap-x-8 lg:gap-y-3"
-        >
-          <div className="col-span-2 rounded-2xl border border-white/10 bg-black/60 p-4 backdrop-blur-md sm:p-5 lg:col-span-1 lg:col-start-1 lg:row-start-1 lg:bg-transparent lg:p-0 lg:backdrop-blur-none">
-            {heading}
+        <div className="pointer-events-auto grid w-full grid-cols-2 gap-3 lg:grid-cols-[minmax(0,24vw)_1fr_minmax(0,24vw)] lg:items-start lg:gap-x-8 lg:gap-y-3">
+          <div className="col-span-2 rounded-3xl border border-white/10 bg-black/60 p-5 backdrop-blur-xl sm:p-6 lg:col-span-1 lg:col-start-1 lg:row-start-1 lg:rounded-none lg:border-0 lg:bg-transparent lg:p-0 lg:backdrop-blur-none">
+            <BeatHeading beat={beat} />
             {body}
           </div>
           <ul className="contents">
             {(beat.items ?? []).map((item, itemIndex) => (
-              <BeatCard
-                key={item.title}
-                item={item}
-                compactOnMobile
-                className={SPLIT_PLACEMENT[itemIndex]}
-              />
+              <BeatCard key={item.title} item={item} className={SPLIT_PLACEMENT[itemIndex]} />
             ))}
           </ul>
         </div>
       ) : (
         <>
-          <div data-beat-content className={cn(contentClass, isHero && "animate-rise-in motion-reduce:animate-none")}>
-            {heading}
+          <div
+            className={cn(
+              "pointer-events-auto",
+              isClosing ? "mx-auto w-full max-w-3xl" : SIDE_COLUMN,
+              beat.tone === "plain" && PLAIN_SURFACE,
+              beat.tone === "glass" && cn(GLASS_SURFACE, "p-6 lg:p-8"),
+            )}
+          >
+            <BeatHeading beat={beat} centered={isClosing} />
             {body}
             {beat.items && beat.tone === "glass" && (
-              <ul className="mt-6 space-y-3">
+              <ul className="mt-6 space-y-4 lg:mt-7">
                 {beat.items.map((item) => (
-                  <BeatCard key={item.title} item={item} />
+                  <BeatRow key={item.title} item={item} />
                 ))}
               </ul>
             )}
             {beat.items && beat.tone === "plain" && (
-              <ul className="mt-6 grid grid-cols-2 gap-x-4 gap-y-5">
+              <ul className="mt-7 grid grid-cols-1 gap-x-5 gap-y-5 sm:grid-cols-2 lg:grid-cols-1 lg:gap-y-4">
                 {beat.items.map((item) => (
                   <BeatItem key={item.title} item={item} />
                 ))}
               </ul>
             )}
-            {cta}
+            {beat.cta && <PilotButton label={beat.cta} size="lg" className="mt-8" />}
           </div>
+
           {isHero && (
             <div
               aria-hidden="true"
-              className="absolute bottom-8 left-1/2 flex -translate-x-1/2 items-center gap-3 text-[11px] font-medium uppercase tracking-[0.24em] text-white/40 motion-reduce:hidden"
+              className="absolute bottom-7 left-1/2 flex -translate-x-1/2 flex-col items-center gap-2.5 font-mono text-[10px] font-medium uppercase tracking-[0.3em] text-white/35"
             >
               <span>Scroll</span>
-              <span className="relative h-10 w-px overflow-hidden bg-white/20">
-                <span className="absolute inset-0 animate-scroll-cue bg-white motion-reduce:animate-none" />
+              <span className="relative h-9 w-px overflow-hidden bg-white/15">
+                <motion.span
+                  className="absolute inset-x-0 top-0 h-full bg-white/80"
+                  animate={{ y: ["-100%", "100%"] }}
+                  transition={{ duration: 2.2, ease: "easeInOut", repeat: Infinity, repeatDelay: 0.2 }}
+                />
               </span>
-              <ArrowDown className="size-3.5" />
+              <ArrowDown className="size-3" />
             </div>
           )}
         </>
       )}
+    </motion.article>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Reduced-motion fallback: crisp static poster + beats in normal flow       */
+/* -------------------------------------------------------------------------- */
+
+function StaticBeat({ beat }: { beat: StoryBeat }) {
+  const isGlass = beat.tone === "glass";
+  const items = beat.items ?? [];
+
+  return (
+    <article
+      id={beat.anchorId ?? `beat-${beat.id}`}
+      aria-labelledby={`beat-${beat.id}`}
+      className="scroll-mt-28"
+    >
+      <div className={cn(isGlass && cn(GLASS_SURFACE, "p-6 sm:p-8"))}>
+        <BeatHeading beat={beat} />
+        {beat.body && (
+          <p className="mt-4 max-w-2xl text-[15px] leading-relaxed text-white/60 sm:text-base">
+            {beat.body}
+          </p>
+        )}
+        {items.length > 0 && isGlass && (
+          <ul className="mt-6 space-y-4">
+            {items.map((item) => (
+              <BeatRow key={item.title} item={item} alwaysDescribe />
+            ))}
+          </ul>
+        )}
+        {items.length > 0 && !isGlass && (
+          <ul className="mt-6 grid gap-x-6 gap-y-5 sm:grid-cols-2">
+            {items.map((item) => (
+              <BeatItem key={item.title} item={item} alwaysDescribe />
+            ))}
+          </ul>
+        )}
+        {beat.cta && <PilotButton label={beat.cta} size="lg" className="mt-8" />}
+      </div>
     </article>
   );
 }
 
-export default function LiveVideoExperience({ frameCount }: Props) {
+/* -------------------------------------------------------------------------- */
+/*  Main experience                                                           */
+/* -------------------------------------------------------------------------- */
+
+export default function LiveVideoExperience() {
   const sectionRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
-  const wrapperRef = useRef<HTMLDivElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const spotlightRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const prefersReducedMotion = usePrefersReducedMotion();
 
+  // Scroll progress of the 650vh journey (0 at the top, 1 at the bottom), piped through a spring.
+  const { scrollYProgress } = useScroll({
+    target: sectionRef,
+    offset: ["start start", "end end"],
+  });
+  const smoothProgress = useSpring(scrollYProgress, {
+    stiffness: 120,
+    damping: 28,
+    mass: 0.35,
+    restDelta: 0.001,
+  });
+
+  // Idle motion (GPU only): cursor parallax ±10px + spotlight background that trails the pointer.
+  const pointerX = useMotionValue(0);
+  const pointerY = useMotionValue(0);
+  const parallaxX = useSpring(useTransform(pointerX, [-1, 1], [-PARALLAX_PX, PARALLAX_PX]), {
+    stiffness: 90,
+    damping: 22,
+    mass: 0.6,
+  });
+  const parallaxY = useSpring(useTransform(pointerY, [-1, 1], [-PARALLAX_PX, PARALLAX_PX]), {
+    stiffness: 90,
+    damping: 22,
+    mass: 0.6,
+  });
+  const spotlightX = useSpring(0, { stiffness: 100, damping: 24, mass: 0.5 });
+  const spotlightY = useSpring(0, { stiffness: 100, damping: 24, mass: 0.5 });
+  const spotlightBackground = useMotionTemplate`radial-gradient(600px circle at ${spotlightX}px ${spotlightY}px, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0) 62%)`;
+
+  // Pointer tracking for the idle parallax + spotlight.
   useEffect(() => {
-    const section = sectionRef.current;
+    if (prefersReducedMotion) return;
+    if (!window.matchMedia("(hover: hover) and (pointer: fine)").matches) return;
+
+    spotlightX.set(window.innerWidth / 2);
+    spotlightY.set(window.innerHeight * 0.45);
+
+    const handlePointerMove = (event: PointerEvent) => {
+      pointerX.set(clamp((event.clientX / Math.max(1, window.innerWidth)) * 2 - 1, -1, 1));
+      pointerY.set(clamp((event.clientY / Math.max(1, window.innerHeight)) * 2 - 1, -1, 1));
+      spotlightX.set(event.clientX);
+      spotlightY.set(event.clientY);
+    };
+    window.addEventListener("pointermove", handlePointerMove, { passive: true });
+    return () => window.removeEventListener("pointermove", handlePointerMove);
+  }, [prefersReducedMotion, pointerX, pointerY, spotlightX, spotlightY]);
+
+  // Lenis smooth wheel scrolling with clean teardown (skipped entirely for reduced motion).
+  useEffect(() => {
+    if (prefersReducedMotion) return;
+    const lenis = new Lenis({ lerp: 0.1, anchors: true, autoRaf: true });
+    smoothScroll.set(lenis);
+    return () => {
+      lenis.destroy();
+      smoothScroll.set(null);
+    };
+  }, [prefersReducedMotion]);
+
+  // Native <video> scrub engine: one rAF loop, guarded seeks, in-memory Blob source.
+  useEffect(() => {
+    if (prefersReducedMotion) return;
+    const video = videoRef.current;
     const stage = stageRef.current;
-    const wrapper = wrapperRef.current;
-    const canvas = canvasRef.current;
-    const spotlight = spotlightRef.current;
-    if (!section || !stage || !wrapper || !canvas || !spotlight) return;
-    const context2d = canvas.getContext("2d");
-    if (!context2d) return;
+    if (!video || !stage) return;
 
-    // ------------------------------------------------------------------ frame engine
-    const total = Math.max(frameCount, 1);
-    const lastIndex = total - 1;
-    const frames: (HTMLImageElement | null)[] = new Array<HTMLImageElement | null>(total).fill(null);
-    let cancelled = false;
-    let targetIndex = 0; // frame requested by scroll progress
-    let drawnIndex = -1; // frame currently painted on the canvas
-    let stageWidth = 0;
-    let stageHeight = 0;
+    // Ensure the element is muted even if SSR dropped the attribute (autoplay/seek policies).
+    video.muted = true;
+    video.defaultMuted = true;
+
+    // Reset to the streamed source so Strict Mode remounts / HMR never inherit a revoked Blob URL.
+    if (video.getAttribute("src") !== VIDEO_SRC) {
+      video.src = VIDEO_SRC;
+      video.load();
+    }
+
     let rafId = 0;
+    let running = false;
+    let isPageVisible = document.visibilityState === "visible";
+    let isStageVisible = true;
+    let disposed = false;
+    let blobUrl: string | null = null;
+    const controller = new AbortController();
 
-    const drawFrame = (index: number) => {
-      drawnIndex = index;
-      context2d.fillStyle = "#000000";
-      context2d.fillRect(0, 0, stageWidth, stageHeight);
-      const image = frames[index];
-      if (!image || !image.naturalWidth || !image.naturalHeight) return;
-      // object-fit: cover
-      const scale = Math.max(stageWidth / image.naturalWidth, stageHeight / image.naturalHeight);
-      const width = image.naturalWidth * scale;
-      const height = image.naturalHeight * scale;
-      context2d.drawImage(image, (stageWidth - width) / 2, (stageHeight - height) / 2, width, height);
+    /** Only seek on safe boundaries: decoded data, not already seeking, finite duration, meaningful delta. */
+    const seekToProgress = () => {
+      const duration = video.duration;
+      if (!Number.isFinite(duration) || duration <= 0) return;
+      const targetTime = clamp(smoothProgress.get(), 0, 1) * duration;
+      if (
+        video.readyState >= 2 &&
+        !video.seeking &&
+        Number.isFinite(video.duration) &&
+        Math.abs(video.currentTime - targetTime) > SEEK_EPSILON
+      ) {
+        video.currentTime = targetTime;
+      }
     };
 
-    /** Nearest decoded frame to the requested one — the canvas never flickers to black. */
-    const resolveFrame = (requested: number) => {
-      if (frames[requested]) return requested;
-      for (let i = requested - 1; i >= 0; i -= 1) if (frames[i]) return i;
-      for (let i = requested + 1; i < total; i += 1) if (frames[i]) return i;
-      return -1;
+    const tick = () => {
+      if (!running) return;
+      seekToProgress();
+      rafId = window.requestAnimationFrame(tick);
     };
 
-    /** Paints only when the frame index actually changes. */
-    const paint = () => {
-      if (drawnIndex === targetIndex) return;
-      const index = resolveFrame(targetIndex);
-      if (index !== -1 && index !== drawnIndex) drawFrame(index);
+    const startLoop = () => {
+      if (running || disposed || !isPageVisible || !isStageVisible) return;
+      running = true;
+      rafId = window.requestAnimationFrame(tick);
     };
 
-    const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, MAX_DEVICE_PIXEL_RATIO);
-      stageWidth = stage.clientWidth;
-      stageHeight = stage.clientHeight;
-      canvas.width = Math.max(1, Math.round(stageWidth * dpr));
-      canvas.height = Math.max(1, Math.round(stageHeight * dpr));
-      context2d.setTransform(dpr, 0, 0, dpr, 0, 0);
-      drawnIndex = -1; // force a repaint at the new size
-      paint();
+    const stopLoop = () => {
+      running = false;
+      window.cancelAnimationFrame(rafId);
     };
 
-    const loadFrame = (index: number) =>
-      new Promise<void>((resolve) => {
-        if (frames[index]) {
-          resolve();
-          return;
-        }
-        const image = new Image();
-        image.decoding = "async";
-        const markReady = () => {
-          if (!cancelled) {
-            frames[index] = image;
-            paint();
-          }
-          resolve();
-        };
-        image.onerror = () => resolve();
-        image.src = FRAME_URL(index);
-        const decoded = image.decode();
-        if (decoded && typeof decoded.then === "function") {
-          decoded.then(markReady, () => resolve());
+    // Paint the right frame as soon as the first decodable data arrives.
+    const handleLoadedData = () => seekToProgress();
+    video.addEventListener("loadeddata", handleLoadedData);
+    if (video.readyState >= 2) seekToProgress();
+
+    /**
+     * Background fetch of the same video into a local Blob URL. Once swapped in, every
+     * `video.currentTime` seek is served from memory with zero network / range-request latency.
+     */
+    const bufferVideoInMemory = async () => {
+      try {
+        const response = await fetch(VIDEO_SRC, { signal: controller.signal });
+        if (!response.ok) return;
+        const blob = await response.blob();
+        if (disposed || controller.signal.aborted) return;
+
+        const url = URL.createObjectURL(blob);
+        blobUrl = url;
+        /** Keep the visible position when swapping sources, then let the loop fine-tune to scroll. */
+        const resumeAt = Number.isFinite(video.duration) ? video.currentTime : 0;
+
+        video.pause();
+        video.src = url;
+        video.load();
+
+        video.addEventListener(
+          "loadedmetadata",
+          () => {
+            if (disposed) return;
+            const duration = video.duration;
+            if (Number.isFinite(duration) && duration > 0) {
+              video.currentTime = clamp(resumeAt, 0, Math.max(0, duration - 0.001));
+            }
+          },
+          { once: true },
+        );
+      } catch {
+        // Aborted or offline: keep scrubbing from the streamed source; nothing to clean up.
+      }
+    };
+    void bufferVideoInMemory();
+
+    // Pause the loop while the tab is hidden.
+    const handleVisibilityChange = () => {
+      isPageVisible = document.visibilityState === "visible";
+      if (isPageVisible) startLoop();
+      else stopLoop();
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    // Pause the loop while the sticky stage is offscreen.
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        isStageVisible = entry.isIntersecting;
+        if (isStageVisible) {
+          seekToProgress();
+          startLoop();
         } else {
-          image.onload = markReady;
+          stopLoop();
         }
-      });
-
-    const nextFrame = () =>
-      new Promise<void>((resolve) => {
-        window.requestAnimationFrame(() => resolve());
-      });
-
-    const preloadFrames = async (mode: "live" | "static") => {
-      await loadFrame(0); // hero frame → first paint
-      if (mode === "static" || cancelled) return;
-      const initial = Array.from(
-        { length: Math.min(INITIAL_BATCH_SIZE - 1, lastIndex) },
-        (_, i) => i + 1,
-      );
-      await Promise.all(initial.map(loadFrame));
-      const remaining = Array.from(
-        { length: Math.max(0, lastIndex - INITIAL_BATCH_SIZE + 1) },
-        (_, i) => i + INITIAL_BATCH_SIZE,
-      );
-      for (let i = 0; i < remaining.length; i += BACKGROUND_BATCH_SIZE) {
-        if (cancelled) return;
-        await Promise.all(remaining.slice(i, i + BACKGROUND_BATCH_SIZE).map(loadFrame));
-        await nextFrame(); // yield to the browser so batches never block interaction
-      }
-    };
-
-    // ------------------------------------------------------------------ idle motion
-    const pointer = { x: 0, y: 0, targetX: 0, targetY: 0, lastMove: 0 };
-    const spot = { x: Number.NaN, y: Number.NaN, targetX: Number.NaN, targetY: Number.NaN };
-    /** Set by the live mode: copies the scrubbed scroll progress into `targetIndex`. */
-    let syncProgress: (() => void) | null = null;
-
-    const onPointerMove = (event: PointerEvent) => {
-      pointer.targetX = clamp((event.clientX / Math.max(1, window.innerWidth)) * 2 - 1, -1, 1);
-      pointer.targetY = clamp((event.clientY / Math.max(1, window.innerHeight)) * 2 - 1, -1, 1);
-      pointer.lastMove = event.timeStamp;
-      spot.targetX = event.clientX;
-      spot.targetY = event.clientY;
-    };
-
-    const renderLoop = (now: number) => {
-      syncProgress?.();
-      paint();
-
-      const idle = now - pointer.lastMove > IDLE_DELAY_MS;
-      const centerX = stageWidth / 2;
-      const centerY = stageHeight / 2;
-
-      // Cursor-tracking parallax (±10px) with a slow drift while the cursor rests.
-      const px = idle ? Math.sin(now * 0.00023) * 0.35 : pointer.targetX;
-      const py = idle ? Math.cos(now * 0.00019) * 0.35 : pointer.targetY;
-      pointer.x += (px - pointer.x) * 0.06;
-      pointer.y += (py - pointer.y) * 0.06;
-      wrapper.style.transform = `translate3d(${(pointer.x * PARALLAX_RANGE_PX).toFixed(2)}px, ${(pointer.y * PARALLAX_RANGE_PX).toFixed(2)}px, 0)`;
-
-      // Soft spotlight trailing the cursor.
-      const sx = idle ? centerX + Math.sin(now * 0.00017) * stageWidth * 0.18 : spot.targetX;
-      const sy = idle ? centerY + Math.cos(now * 0.00013) * stageHeight * 0.18 : spot.targetY;
-      if (Number.isNaN(spot.x) || Number.isNaN(spot.y)) {
-        spot.x = sx;
-        spot.y = sy;
-      }
-      spot.x += (sx - spot.x) * 0.08;
-      spot.y += (sy - spot.y) * 0.08;
-      spotlight.style.setProperty("--spot-x", `${spot.x.toFixed(1)}px`);
-      spotlight.style.setProperty("--spot-y", `${spot.y.toFixed(1)}px`);
-
-      rafId = window.requestAnimationFrame(renderLoop);
-    };
-
-    // ------------------------------------------------------------------ modes
-    /** Reduced motion: a static poster frame, native scrolling, all beats visible in normal flow. */
-    const setupStatic = (): (() => void) => {
-      void preloadFrames("static");
-      return () => {};
-    };
-
-    /** Full experience: Lenis ↔ ScrollTrigger sync, scrubbed frame playback and story beats. */
-    const setupLive = (): (() => void) => {
-      void preloadFrames("live");
-
-      gsap.registerPlugin(ScrollTrigger);
-      ScrollTrigger.config({ ignoreMobileResize: true });
-
-      const lenis = new Lenis({ lerp: 0.1, anchors: true });
-      smoothScroll.set(lenis);
-      const onLenisScroll = () => ScrollTrigger.update();
-      lenis.on("scroll", onLenisScroll);
-      const tick = (time: number) => lenis.raf(time * 1000);
-      gsap.ticker.add(tick);
-      gsap.ticker.lagSmoothing(0);
-
-      const beats = Array.from(section.querySelectorAll<HTMLElement>("[data-beat]"));
-      const contents = Array.from(section.querySelectorAll<HTMLElement>("[data-beat-content]"));
-      const progress = { value: 0 };
-
-      const ctx = gsap.context(() => {
-        const scrollTrigger = {
-          trigger: section,
-          start: "top top",
-          end: "bottom bottom",
-          scrub: SCRUB,
-        };
-
-        // Scroll progress (smoothed by scrub) → frame index, read by the rAF loop.
-        gsap.to(progress, { value: 1, ease: "none", scrollTrigger });
-
-        const timeline = gsap.timeline({ defaults: { ease: "none" }, scrollTrigger });
-
-        storyBeats.forEach((beat, i) => {
-          const beatEl = beats[i];
-          const contentEl = contents[i];
-          if (!beatEl || !contentEl) return;
-          if (beat.start > 0) {
-            timeline.fromTo(beatEl, { autoAlpha: 0 }, { autoAlpha: 1, duration: FADE }, beat.start);
-            timeline.fromTo(contentEl, { y: 48 }, { y: 0, duration: FADE }, beat.start);
-          }
-          if (beat.end < 1) {
-            timeline.to(beatEl, { autoAlpha: 0, duration: FADE }, beat.end - FADE);
-            timeline.to(contentEl, { y: -48, duration: FADE }, beat.end - FADE);
-          }
-        });
-      }, section);
-
-      // The rAF loop reads the scrubbed progress on every frame and paints only when the index changes.
-      syncProgress = () => {
-        targetIndex = Math.round(progress.value * lastIndex);
-      };
-
-      window.addEventListener("pointermove", onPointerMove, { passive: true });
-      rafId = window.requestAnimationFrame(renderLoop);
-
-      return () => {
-        syncProgress = null;
-        window.cancelAnimationFrame(rafId);
-        window.removeEventListener("pointermove", onPointerMove);
-        ctx.revert();
-        gsap.ticker.remove(tick);
-        lenis.destroy();
-        smoothScroll.set(null);
-        wrapper.style.transform = "";
-      };
-    };
-
-    // ------------------------------------------------------------------ wiring
-    const media = window.matchMedia(REDUCED_MOTION_QUERY);
-    let teardown = (): void => {};
-    const applyMode = () => {
-      teardown();
-      teardown = media.matches ? setupStatic() : setupLive();
-    };
-
-    resize();
-    const observer = new ResizeObserver(() => resize());
+      },
+      { threshold: 0 },
+    );
     observer.observe(stage);
 
-    applyMode();
-    media.addEventListener("change", applyMode);
+    startLoop();
 
     return () => {
-      cancelled = true;
-      media.removeEventListener("change", applyMode);
+      disposed = true;
+      stopLoop();
+      controller.abort();
       observer.disconnect();
-      teardown();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      video.removeEventListener("loadeddata", handleLoadedData);
+      if (blobUrl) {
+        if (video.src === blobUrl) {
+          video.removeAttribute("src");
+          video.load();
+        }
+        URL.revokeObjectURL(blobUrl);
+      }
     };
-  }, [frameCount]);
+  }, [prefersReducedMotion, smoothProgress]);
+
+  // Reduced motion: crisp static poster, native scrolling, every beat visible in normal flow.
+  if (prefersReducedMotion) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <section aria-label="Product story" className="relative bg-black">
+          <div className="relative h-[62vh] min-h-[320px] overflow-hidden bg-black">
+            <Image
+              src={POSTER_SRC}
+              alt=""
+              aria-hidden="true"
+              fill
+              preload
+              sizes="100vw"
+              className="object-cover"
+            />
+            <div aria-hidden="true" className="vignette pointer-events-none absolute inset-0" />
+          </div>
+          <div className="mx-auto flex max-w-5xl flex-col gap-14 px-5 py-16 sm:px-8 lg:gap-20 lg:py-24">
+            {storyBeats.map((beat) => (
+              <StaticBeat key={beat.id} beat={beat} />
+            ))}
+          </div>
+        </section>
+      </MotionConfig>
+    );
+  }
 
   return (
-    <section
-      ref={sectionRef}
-      aria-label="Product story"
-      className="relative h-[650vh] bg-black motion-reduce:flex motion-reduce:h-auto motion-reduce:flex-col"
-    >
-      {/* Stage: the sticky full-viewport canvas layer */}
-      <div
-        ref={stageRef}
-        className="sticky top-0 z-0 h-dvh overflow-hidden bg-black motion-reduce:relative motion-reduce:h-[70vh] motion-reduce:shrink-0"
+    <MotionConfig reducedMotion="user">
+      <section
+        ref={sectionRef}
+        aria-label="Product story"
+        className="relative h-[650vh] bg-black"
       >
-        {/* Parallax (JS) → breathing (CSS) → canvas */}
-        <div ref={wrapperRef} className="absolute inset-0 will-change-transform">
-          <div className="absolute inset-0 animate-breathe motion-reduce:animate-none">
-            <canvas ref={canvasRef} aria-hidden="true" className="block h-full w-full" />
-          </div>
-        </div>
-        <div aria-hidden="true" className="vignette pointer-events-none absolute inset-0" />
-        <div
-          ref={spotlightRef}
-          aria-hidden="true"
-          className="spotlight pointer-events-none absolute inset-0 mix-blend-screen motion-reduce:hidden"
-        />
-      </div>
+        {/* Sticky full-viewport native <video> stage */}
+        <div ref={stageRef} className="sticky top-0 z-0 h-dvh overflow-hidden bg-black">
+          {/* Cursor parallax (Framer Motion springs, ±10px) → breathing scale → native video */}
+          <motion.div
+            style={{ x: parallaxX, y: parallaxY }}
+            className="absolute inset-0 transform-gpu will-change-transform"
+          >
+            <motion.div
+              className="absolute inset-0 transform-gpu will-change-transform"
+              animate={{ scale: [1.045, 1.07, 1.045] }}
+              transition={{ duration: 12, ease: "easeInOut", repeat: Infinity }}
+            >
+              <video
+                ref={videoRef}
+                src={VIDEO_SRC}
+                poster={POSTER_SRC}
+                muted
+                playsInline
+                preload="auto"
+                disablePictureInPicture
+                tabIndex={-1}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+              />
+            </motion.div>
+          </motion.div>
 
-      {/* Navbar anchors placed at the exact scroll position where each beat is on screen */}
-      {storyBeats
-        .filter((beat) => beat.anchorId)
-        .map((beat) => (
-          <div
-            key={beat.anchorId}
-            id={beat.anchorId}
+          {/* Seamless #000000 edge vignette */}
+          <div aria-hidden="true" className="vignette pointer-events-none absolute inset-0" />
+
+          {/* Soft white spotlight trailing the cursor */}
+          <motion.div
             aria-hidden="true"
-            className="absolute left-0 h-px w-px"
-            style={{ top: `${anchorTop(beat)}%` }}
+            style={{ background: spotlightBackground }}
+            className="pointer-events-none absolute inset-0 mix-blend-screen"
           />
-        ))}
+        </div>
 
-      {/* Beats overlay: stacked over the stage while sticky; flows below it when motion is reduced */}
-      <div className="pointer-events-none sticky top-0 z-10 -mt-[100dvh] h-dvh motion-reduce:static motion-reduce:mt-0 motion-reduce:h-auto motion-reduce:px-5 motion-reduce:pt-10">
-        {storyBeats.map(renderBeat)}
-      </div>
-    </section>
+        {/* Navbar anchors placed at the exact scroll position where each beat is on screen */}
+        {storyBeats
+          .filter((beat) => beat.anchorId)
+          .map((beat) => (
+            <div
+              key={beat.anchorId}
+              id={beat.anchorId}
+              aria-hidden="true"
+              className="absolute left-0 h-px w-px"
+              style={{ top: `${anchorTop(beat)}%` }}
+            />
+          ))}
+
+        {/* Story beats overlay: stacked over the stage while sticky */}
+        <div className="pointer-events-none sticky top-0 z-10 -mt-[100dvh] h-dvh">
+          {storyBeats.map((beat, index) => (
+            <BeatLayer key={beat.id} beat={beat} index={index} progress={smoothProgress} />
+          ))}
+        </div>
+      </section>
+    </MotionConfig>
   );
 }

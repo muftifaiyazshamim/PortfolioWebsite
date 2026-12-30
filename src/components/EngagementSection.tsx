@@ -1,83 +1,119 @@
-import { Check } from "lucide-react";
-import PilotButton from "./PilotButton";
-import { cn } from "@/lib/cn";
-import { engagementPlans } from "@/lib/siteConfig";
+"use client";
 
-/** Three monochrome engagement cards below the live canvas journey. Server Component. */
+import { motion } from "framer-motion";
+import { Check } from "lucide-react";
+import { cn } from "@/lib/cn";
+import { fadeUp, springSnappy, staggerParent, VIEWPORT } from "@/lib/motion";
+import { engagementCopy, engagementPlans } from "@/lib/siteConfig";
+import PilotButton from "./PilotButton";
+
+/** Three monochrome engagement cards with staggered scroll reveals and spring hover lift. */
 export default function EngagementSection() {
   return (
-    <section id="pricing" className="relative bg-black px-5 py-24 sm:px-8 lg:py-32">
+    <section id="pricing" className="relative bg-black px-5 py-24 sm:px-8 lg:px-10 lg:py-36">
       <div className="mx-auto max-w-6xl">
-        <div className="max-w-2xl">
-          <p className="text-xs font-medium uppercase tracking-[0.22em] text-white/50">
-            Engagements
-          </p>
-          <h2 className="mt-4 text-3xl font-semibold tracking-tight text-white sm:text-4xl lg:text-5xl">
-            Three ways to work with us
-          </h2>
-          <p className="mt-4 text-base leading-relaxed text-white/60 sm:text-lg">
-            Start with a website, run your school on the platform, or hand the whole stack to our
-            team. Every engagement begins with a pilot.
-          </p>
-        </div>
+        <motion.div
+          variants={staggerParent}
+          initial="hidden"
+          whileInView="show"
+          viewport={VIEWPORT}
+          className="max-w-2xl"
+        >
+          <motion.p
+            variants={fadeUp}
+            className="flex items-center gap-3 font-mono text-[11px] font-medium uppercase tracking-[0.24em] text-white/45"
+          >
+            <span aria-hidden="true" className="h-px w-6 bg-white/30" />
+            {engagementCopy.eyebrow}
+          </motion.p>
+          <motion.h2
+            variants={fadeUp}
+            className="mt-4 text-balance text-3xl font-semibold tracking-[-0.035em] text-white sm:text-4xl lg:text-5xl"
+          >
+            {engagementCopy.title}
+          </motion.h2>
+          <motion.p
+            variants={fadeUp}
+            className="mt-5 text-base leading-relaxed text-white/60 sm:text-lg"
+          >
+            {engagementCopy.description}
+          </motion.p>
+        </motion.div>
 
-        <div className="mt-12 grid gap-5 md:grid-cols-3">
+        <motion.div
+          variants={staggerParent}
+          initial="hidden"
+          whileInView="show"
+          viewport={VIEWPORT}
+          className="mt-14 grid gap-5 md:grid-cols-3"
+        >
           {engagementPlans.map((plan) => {
             const Icon = plan.icon;
             return (
-              <article
+              <motion.article
                 key={plan.title}
+                variants={fadeUp}
+                whileHover={{ y: -6 }}
+                transition={springSnappy}
                 className={cn(
-                  "relative flex flex-col rounded-2xl border p-7 transition-colors duration-300",
+                  "group relative flex flex-col overflow-hidden rounded-3xl border p-7 lg:p-8",
                   plan.highlight
-                    ? "border-white bg-white text-black"
-                    : "border-white/12 bg-white/[0.03] text-white hover:border-white/30 hover:bg-white/[0.06]",
+                    ? "border-white/90 bg-white text-black shadow-[0_40px_120px_-40px_rgba(255,255,255,0.45)]"
+                    : "border-white/10 bg-white/[0.035] text-white shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06)] transition-colors duration-300 hover:border-white/20 hover:bg-white/[0.055]",
                 )}
               >
-                <div className="flex items-center justify-between">
+                <div className="flex items-start justify-between gap-4">
                   <span
                     className={cn(
-                      "flex size-11 items-center justify-center rounded-xl border",
+                      "flex size-11 items-center justify-center rounded-2xl",
                       plan.highlight
-                        ? "border-black/10 bg-black/5 text-black"
-                        : "border-white/15 bg-white/[0.08] text-white",
+                        ? "bg-black text-white"
+                        : "border border-white/10 bg-white/[0.06] text-white shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08)]",
                     )}
                   >
                     <Icon className="size-5" aria-hidden="true" />
                   </span>
                   <span
                     className={cn(
-                      "rounded-full border px-3 py-1 text-xs font-medium tracking-wide",
+                      "rounded-full border px-3 py-1 font-mono text-[10px] font-medium uppercase tracking-[0.16em]",
                       plan.highlight
-                        ? "border-black/15 text-black/70"
-                        : "border-white/15 text-white/60",
+                        ? "border-black/15 bg-black/[0.04] text-black/65"
+                        : "border-white/10 text-white/50",
                     )}
                   >
                     {plan.label}
                   </span>
                 </div>
 
-                <h3 className="mt-6 text-xl font-semibold tracking-tight">{plan.title}</h3>
+                <h3 className="mt-7 text-[1.35rem] font-semibold tracking-[-0.025em]">
+                  {plan.title}
+                </h3>
                 <p
                   className={cn(
                     "mt-3 text-sm leading-relaxed",
-                    plan.highlight ? "text-black/70" : "text-white/60",
+                    plan.highlight ? "text-black/65" : "text-white/55",
                   )}
                 >
                   {plan.description}
                 </p>
 
-                <ul className="mt-6 space-y-3">
+                <div
+                  aria-hidden="true"
+                  className={cn("my-6 h-px w-full", plan.highlight ? "bg-black/10" : "bg-white/[0.08]")}
+                />
+
+                <ul className="space-y-3">
                   {plan.features.map((feature) => (
-                    <li key={feature} className="flex items-start gap-3 text-sm">
-                      <Check
+                    <li key={feature} className="flex items-start gap-3 text-sm leading-relaxed">
+                      <span
                         className={cn(
-                          "mt-0.5 size-4 shrink-0",
-                          plan.highlight ? "text-black" : "text-white",
+                          "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full",
+                          plan.highlight ? "bg-black text-white" : "bg-white/10 text-white",
                         )}
-                        aria-hidden="true"
-                      />
-                      <span className={plan.highlight ? "text-black/80" : "text-white/80"}>
+                      >
+                        <Check className="size-2.5" strokeWidth={3} aria-hidden="true" />
+                      </span>
+                      <span className={plan.highlight ? "text-black/80" : "text-white/75"}>
                         {feature}
                       </span>
                     </li>
@@ -91,10 +127,10 @@ export default function EngagementSection() {
                     className="w-full"
                   />
                 </div>
-              </article>
+              </motion.article>
             );
           })}
-        </div>
+        </motion.div>
       </div>
     </section>
   );
