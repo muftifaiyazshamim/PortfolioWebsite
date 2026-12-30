@@ -36,6 +36,10 @@ yarn-error.log*
 # vercel
 .vercel
 
+# video source — frames are pre-extracted to /public/frames
+/bg.mp4
+*.mp4
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts
